@@ -47,11 +47,12 @@ _load_local_env()
 
 DEFAULT_MODEL = (os.environ.get("OLLAMA_MODEL") or "llava:13b").strip() or "llava:13b"
 DEFAULT_HOST = "http://127.0.0.1:11434"
+DEFAULT_DRAFT_NUM_PREDICT = 5
 MAX_GENERATE_ATTEMPTS = 3
 MIN_GENERATED_WORDS = 250
 MIN_GENERATED_CHARACTERS = 1600
-MAX_GENERATED_WORDS = 900
-MAX_GENERATED_CHARACTERS = 6000
+MAX_GENERATED_WORDS = 1200
+MAX_GENERATED_CHARACTERS = 8000
 LOG_PREFIX = "[ComfyUI-OllamaPromptTools]"
 
 _THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think\s*>", re.IGNORECASE | re.DOTALL)
@@ -294,7 +295,10 @@ def build_options(
     presence_penalty,
     seed,
 ):
-    options = {"num_predict": int(num_predict)}
+    options = {
+        "num_predict": int(num_predict),
+        "draft_num_predict": DEFAULT_DRAFT_NUM_PREDICT,
+    }
     if sampling_mode != "custom":
         return options
 

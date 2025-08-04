@@ -61,7 +61,7 @@ There is also legacy handling for older workflows that still use `enhance_prompt
 ### Sampling Modes
 
 - `preset_optimized`: replaces the visible sampling fields with the preset profile defined in the code.
-- `model_defaults`: only sends `num_predict`, letting the Ollama model keep its own defaults for the remaining sampling parameters.
+- `model_defaults`: only sends `num_predict` plus the shared `draft_num_predict=5`, letting the Ollama model keep its own defaults for the remaining sampling parameters.
 - `custom`: sends the manual values from the node widgets.
 
 ### Inputs
@@ -334,7 +334,8 @@ The test suite covers:
 - The node normalizes host strings so bare `127.0.0.1:11434` becomes `http://127.0.0.1:11434`.
 - A repo-local `.env` can set `OLLAMA_MODEL` and other environment variables without committing local model choices.
 - `model_override` takes precedence over the dropdown-selected model.
-- `sampling_mode=model_defaults` only sends `num_predict` in the Ollama options payload.
+- All generate requests include `draft_num_predict=5` in the Ollama options payload.
+- `sampling_mode=model_defaults` only sends `num_predict` plus that shared draft setting, leaving the remaining sampling parameters at Ollama defaults.
 - Fallback output is intentionally non-fatal so downstream ComfyUI text workflows can continue.
 
 ## License

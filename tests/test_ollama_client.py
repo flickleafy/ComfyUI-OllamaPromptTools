@@ -58,7 +58,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual(ollama_client.resolve_model("dropdown:model", ""), "dropdown:model")
         self.assertEqual(ollama_client.resolve_model("", ""), ollama_client.DEFAULT_MODEL)
 
-    def test_build_options_model_defaults_only_sends_num_predict(self):
+    def test_build_options_model_defaults_sends_num_predict_and_shared_draft_setting(self):
         options = ollama_client.build_options(
             "model_defaults",
             128,
@@ -70,7 +70,13 @@ class OllamaClientTests(unittest.TestCase):
             1.5,
             42,
         )
-        self.assertEqual(options, {"num_predict": 128})
+        self.assertEqual(
+            options,
+            {
+                "num_predict": 128,
+                "draft_num_predict": ollama_client.DEFAULT_DRAFT_NUM_PREDICT,
+            },
+        )
 
     def test_build_options_custom_includes_sampling_and_optional_seed(self):
         options = ollama_client.build_options(
@@ -88,6 +94,7 @@ class OllamaClientTests(unittest.TestCase):
             options,
             {
                 "num_predict": 256,
+                "draft_num_predict": ollama_client.DEFAULT_DRAFT_NUM_PREDICT,
                 "temperature": 0.5,
                 "top_k": 80,
                 "top_p": 0.9,
@@ -99,6 +106,7 @@ class OllamaClientTests(unittest.TestCase):
         )
 
         no_seed = ollama_client.build_options("custom", 64, 0.7, 20, 0.95, 0.0, 1.0, 1.5, -1)
+        self.assertEqual(no_seed["draft_num_predict"], ollama_client.DEFAULT_DRAFT_NUM_PREDICT)
         self.assertNotIn("seed", no_seed)
 
     def test_strip_think_tags_removes_closed_unclosed_and_stray_tags(self):

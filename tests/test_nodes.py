@@ -178,6 +178,7 @@ class OllamaNodePresetTests(unittest.TestCase):
         self.assertEqual(captured["timeout_seconds"], 300)
         self.assertEqual(captured["payload"]["keep_alive"], "10m")
         self.assertEqual(captured["payload"]["options"]["num_predict"], 4096)
+        self.assertEqual(captured["payload"]["options"]["draft_num_predict"], 5)
         self.assertEqual(captured["payload"]["options"]["temperature"], 0.85)
         self.assertEqual(captured["payload"]["options"]["presence_penalty"], 0.6)
         self.assertTrue(captured["payload"]["think"])
