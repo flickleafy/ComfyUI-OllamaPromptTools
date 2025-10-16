@@ -7,6 +7,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from io import BytesIO
 from urllib.parse import urljoin
 
@@ -65,6 +66,10 @@ class OllamaRequestError(RuntimeError):
     pass
 
 
+class _UnsupportedThinkingError(OllamaRequestError):
+    pass
+
+
 def _log_ollama_failure(message):
     full_message = f"{LOG_PREFIX} {message}"
     print(full_message, flush=True)
@@ -110,6 +115,27 @@ def build_url(host, path):
     return urljoin(f"{normalize_host(host)}/", path.lstrip("/"))
 
 
+def _http_error(exc, url):
+    body = exc.read().decode("utf-8", errors="replace")
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        parsed = None
+    message = (parsed.get("error") if isinstance(parsed, dict) else None) or body
+    detail = f"Ollama HTTP {exc.code} for {url}: {message}"
+    if exc.code == 400 and re.search(r"\bdoes not support thinking(?:\.|$)", str(message), re.IGNORECASE):
+        return _UnsupportedThinkingError(detail)
+    return OllamaRequestError(detail)
+
+
+def _retry_payload(payload, error):
+    # A server without useful /api/show metadata may reject the flag at /api/generate.
+    if isinstance(error, _UnsupportedThinkingError) and "think" in payload:
+        payload = payload.copy()
+        del payload["think"]
+    return payload
+
+
 def _request_json(method, url, payload=None, timeout_seconds=30):
     data = None
     headers = {"Accept": "application/json"}
@@ -123,14 +149,10 @@ def _request_json(method, url, payload=None, timeout_seconds=30):
         with urllib.request.urlopen(request, timeout=float(timeout_seconds)) as response:
             body = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(body)
-            message = parsed.get("error") or body
-        except json.JSONDecodeError:
-            message = body
-        raise OllamaRequestError(f"Ollama HTTP {exc.code} for {url}: {message}") from exc
-    except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        raise _http_error(exc, url) from exc
+    except UnicodeDecodeError as exc:
+        raise OllamaRequestError(f"Ollama returned invalid UTF-8 from {url}.") from exc
+    except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, HTTPException) as exc:
         raise OllamaRequestError(
             f"Could not reach Ollama at {url}. Check ollama_host and make sure the Ollama service is running."
         ) from exc
@@ -156,13 +178,7 @@ def _request_json_stream(method, url, payload=None, timeout_seconds=30):
     try:
         response = urllib.request.urlopen(request, timeout=float(timeout_seconds))
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(body)
-            message = parsed.get("error") or body
-        except json.JSONDecodeError:
-            message = body
-        raise OllamaRequestError(f"Ollama HTTP {exc.code} for {url}: {message}") from exc
+        raise _http_error(exc, url) from exc
     except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
         raise OllamaRequestError(
             f"Could not reach Ollama at {url}. Check ollama_host and make sure the Ollama service is running."
@@ -317,14 +333,37 @@ def build_options(
     return options
 
 
-def build_generate_payload(model, prompt, system_prompt, images, thinking, keep_alive, options, stream=False):
+def _model_lacks_thinking(model_info):
+    if not isinstance(model_info, dict):
+        return False
+
+    # Newer servers can explicitly list the supported thinking controls.
+    thinking = model_info.get("thinking")
+    if isinstance(thinking, dict):
+        values = thinking.get("values")
+        if isinstance(values, list) and values:
+            return len(values) == 1 and values[0] is False
+
+    # Ollama 0.10 and 0.11 advertise thinking in the capabilities list.
+    capabilities = model_info.get("capabilities")
+    if not isinstance(capabilities, list) or not capabilities:
+        return False
+    if not all(isinstance(cap, str) and cap.strip() for cap in capabilities):
+        return False
+    return "thinking" not in capabilities
+
+
+def build_generate_payload(
+    model, prompt, system_prompt, images, thinking, keep_alive, options, stream=False, *, model_info=None
+):
     payload = {
         "model": model,
         "prompt": prompt,
         "stream": bool(stream),
-        "think": bool(thinking),
         "options": options,
     }
+    if not _model_lacks_thinking(model_info):
+        payload["think"] = bool(thinking)
     if system_prompt:
         payload["system"] = system_prompt
     if images:
@@ -352,16 +391,25 @@ def show_model(model, host=None, timeout_seconds=30):
     )
 
 
-def require_vision_support(model, host=None, timeout_seconds=30):
+def get_generation_model_info(model, host=None, timeout_seconds=30, *, require_vision=False):
+    """Look up model metadata once, keeping the vision check mandatory for image requests."""
     start_time = time.perf_counter()
     try:
-        response = show_model(model, host=host, timeout_seconds=timeout_seconds)
+        lookup_timeout = timeout_seconds if require_vision else min(float(timeout_seconds), 5)
+        response = show_model(model, host=host, timeout_seconds=lookup_timeout)
+        if not isinstance(response, dict):
+            raise OllamaRequestError("Ollama returned invalid model metadata.")
     except OllamaRequestError as exc:
+        if not require_vision:
+            return None
         _log_ollama_failure(
             f"Vision capability check failed for model '{model}'. "
             f"Processing time: {_format_elapsed_time(start_time)}. Reason: {exc}"
         )
         raise
+
+    if not require_vision:
+        return response
 
     capabilities = response.get("capabilities")
     if isinstance(capabilities, list) and "vision" not in capabilities:
@@ -373,6 +421,11 @@ def require_vision_support(model, host=None, timeout_seconds=30):
         f"Vision capability check completed for model '{model}'. "
         f"Processing time: {_format_elapsed_time(start_time)}."
     )
+    return response
+
+
+def require_vision_support(model, host=None, timeout_seconds=30):
+    get_generation_model_info(model, host=host, timeout_seconds=timeout_seconds, require_vision=True)
 
 
 def generate_text(host, payload, timeout_seconds=120, max_attempts=MAX_GENERATE_ATTEMPTS):
@@ -407,6 +460,7 @@ def generate_text(host, payload, timeout_seconds=120, max_attempts=MAX_GENERATE_
         except OllamaRequestError as exc:
             last_error = exc
             _log_attempt_failure("Ollama generation", attempt, attempts, payload, exc)
+            payload = _retry_payload(payload, exc)
 
     _log_ollama_failure(
         f"Ollama generation failed after {attempts} attempts for model '{_payload_model(payload)}'. "
@@ -514,6 +568,7 @@ def generate_text_streaming(
         except OllamaRequestError as exc:
             last_error = exc
             _log_attempt_failure("Ollama streaming generation", attempt, attempts, stream_payload, exc)
+            payload = _retry_payload(payload, exc)
             _emit_progress(
                 progress_callback,
                 "attempt_error",

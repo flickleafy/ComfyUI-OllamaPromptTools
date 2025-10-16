@@ -11,10 +11,10 @@ from .ollama_client import (
     build_options,
     generate_text_streaming,
     get_default_host,
+    get_generation_model_info,
     get_model_names,
     image_tensor_to_base64_png,
     normalize_host,
-    require_vision_support,
     resolve_model,
     strip_think_tags,
 )
@@ -73,7 +73,6 @@ PRESET_PARAMETER_PROFILES = {
         "repeat_penalty": 1.0,
         "presence_penalty": 1.5,
         "seed": -1,
-        "thinking": True,
         "strip_thinking": True,
         "keep_alive": "5m",
         "timeout_seconds": 120,
@@ -87,7 +86,6 @@ PRESET_PARAMETER_PROFILES = {
         "repeat_penalty": 1.05,
         "presence_penalty": 0.2,
         "seed": -1,
-        "thinking": True,
         "strip_thinking": True,
         "keep_alive": "15m",
         "timeout_seconds": 300,
@@ -101,7 +99,6 @@ PRESET_PARAMETER_PROFILES = {
         "repeat_penalty": 1.05,
         "presence_penalty": 0.25,
         "seed": -1,
-        "thinking": True,
         "strip_thinking": True,
         "keep_alive": "10m",
         "timeout_seconds": 300,
@@ -115,7 +112,6 @@ PRESET_PARAMETER_PROFILES = {
         "repeat_penalty": 1.08,
         "presence_penalty": 0.6,
         "seed": -1,
-        "thinking": True,
         "strip_thinking": True,
         "keep_alive": "10m",
         "timeout_seconds": 300,
@@ -376,7 +372,7 @@ class OllamaGenerateText:
                 "repeat_penalty": ("FLOAT", {"default": defaults["repeat_penalty"], "min": 0.0, "max": 5.0, "step": 0.01}),
                 "presence_penalty": ("FLOAT", {"default": defaults["presence_penalty"], "min": 0.0, "max": 5.0, "step": 0.01}),
                 "seed": ("INT", {"default": defaults["seed"], "min": -1, "max": 0xffffffffffffffff, "step": 1}),
-                "thinking": ("BOOLEAN", {"default": defaults["thinking"]}),
+                "thinking": ("BOOLEAN", {"default": True}),
                 "strip_thinking": ("BOOLEAN", {"default": defaults["strip_thinking"]}),
                 "keep_alive": ("STRING", {"default": defaults["keep_alive"], "multiline": False, "advanced": True}),
                 "timeout_seconds": ("INT", {"default": defaults["timeout_seconds"], "min": 1, "max": 3600, "step": 1, "advanced": True}),
@@ -481,14 +477,17 @@ class OllamaGenerateText:
                     similarity_threshold=placeholder_similarity_threshold,
                 )
 
+            if image is None and task_preset == "image_to_prompt":
+                raise ValueError("The image_to_prompt preset requires an IMAGE input.")
+
+            progress.phase(f"Ollama: checking capabilities for {selected_model}")
+            model_info = get_generation_model_info(
+                selected_model, host=host, timeout_seconds=settings["timeout_seconds"], require_vision=image is not None
+            )
             images = []
             if image is not None:
-                progress.phase(f"Ollama: checking vision support for {selected_model}")
-                require_vision_support(selected_model, host=host, timeout_seconds=settings["timeout_seconds"])
                 progress.phase("Ollama: encoding image")
                 images.append(image_tensor_to_base64_png(image))
-            elif task_preset == "image_to_prompt":
-                raise ValueError("The image_to_prompt preset requires an IMAGE input.")
 
             progress.phase("Ollama: building generation payload")
             options = build_options(
@@ -511,6 +510,7 @@ class OllamaGenerateText:
                 settings["keep_alive"].strip(),
                 options,
                 stream=True,
+                model_info=model_info,
             )
             progress.phase(f"Ollama: connecting to {host}")
             value = generate_text_streaming(

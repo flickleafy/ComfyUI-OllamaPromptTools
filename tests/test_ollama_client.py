@@ -5,7 +5,10 @@ import importlib.util
 import json
 import sys
 import unittest
+import urllib.error
+from http.client import IncompleteRead
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
@@ -23,7 +26,8 @@ def long_generated_text():
 
 
 def too_long_generated_text():
-    return "descriptive " * 510
+    word = "descriptive "
+    return word * (ollama_client.MAX_GENERATED_CHARACTERS // len(word) + 2)
 
 
 class OllamaClientTests(unittest.TestCase):
@@ -159,6 +163,44 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertEqual(value, long_generated_text())
         self.assertEqual(len(calls), 3)
+
+    def test_explicit_thinking_rejection_drops_only_think_on_retry(self):
+        for generate in (ollama_client.generate_text, ollama_client.generate_text_streaming):
+            for thinking in (False, True):
+                with self.subTest(generate=generate.__name__, thinking=thinking):
+                    payload = {"model": "m", "prompt": "prompt", "think": thinking, "options": {"num_predict": 512}}
+                    error = urllib.error.HTTPError(
+                        "http://localhost/api/generate", 400, "Bad Request", {},
+                        io.BytesIO(b'{"error":"registry.ollama.ai/library/m:latest does not support thinking"}'),
+                    )
+                    success = io.BytesIO(json.dumps({"response": long_generated_text(), "done": True}).encode())
+                    with patch("urllib.request.urlopen", side_effect=[error, success]) as request:
+                        value = generate("localhost", payload, max_attempts=2)
+                    self.assertEqual(value, long_generated_text())
+                    self.assertIs(payload["think"], thinking)
+                    initial, retry = (json.loads(call.args[0].data) for call in request.call_args_list)
+                    self.assertIs(initial.pop("think"), thinking)
+                    self.assertEqual(retry, initial)
+
+    def test_unrelated_request_error_preserves_explicit_false_on_retry(self):
+        for code, reason in [(400, "model does not support vision"), (500, "model does not support thinking")]:
+            with self.subTest(code=code):
+                error = urllib.error.HTTPError("http://localhost/api/generate", code, reason, {}, io.BytesIO(reason.encode()))
+                success = io.BytesIO(json.dumps({"response": long_generated_text(), "done": True}).encode())
+                with patch("urllib.request.urlopen", side_effect=[error, success]) as request:
+                    ollama_client.generate_text_streaming("localhost", {"model": "m", "think": False}, max_attempts=2)
+                for call in request.call_args_list:
+                    self.assertIs(json.loads(call.args[0].data)["think"], False)
+
+    def test_thinking_rejection_respects_single_attempt_limit(self):
+        error = urllib.error.HTTPError(
+            "http://localhost/api/generate", 400, "Bad Request", {},
+            io.BytesIO(b'{"error":"model does not support thinking"}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=error) as request:
+            with self.assertRaisesRegex(ollama_client.OllamaRequestError, "does not support thinking"):
+                ollama_client.generate_text_streaming("localhost", {"model": "m", "think": True}, max_attempts=1)
+        request.assert_called_once()
 
     def test_generate_text_retries_short_text_after_removing_thinking_tags(self):
         original_request_json = ollama_client._request_json
@@ -366,6 +408,38 @@ class OllamaClientTests(unittest.TestCase):
         self.assertTrue(calls[0][1].endswith("/api/show"))
         self.assertEqual(calls[0][2], {"model": "text-only"})
         self.assertEqual(calls[0][3], 5)
+
+    def test_optional_metadata_lookup_handles_broken_responses(self):
+        for response in (IncompleteRead(b"{"), ConnectionResetError(), io.BytesIO(b"\xff"), io.BytesIO(b"[]")):
+            with self.subTest(response=response):
+                with patch("urllib.request.urlopen", side_effect=[response]) as request:
+                    info = ollama_client.get_generation_model_info("m", "localhost", timeout_seconds=2)
+                self.assertIsNone(info)
+                self.assertEqual(request.call_args.kwargs["timeout"], 2)
+
+    def test_thinking_option_across_ollama_model_metadata_versions(self):
+        cases = [
+            ({"capabilities": ["completion", "thinking"]}, True),
+            ({"capabilities": ["completion", "vision"]}, False),
+            ({"thinking": {"values": [False], "default": False}}, False),
+            ({"thinking": {"values": [False, True], "default": True}}, True),
+            ({"thinking": {"values": [False, "low", "medium"], "default": "medium"}}, True),
+            ({}, True),
+            ({"capabilities": []}, True),
+            ({"capabilities": "completion"}, True),
+            ({"capabilities": [None]}, True),
+            ({"thinking": {"values": []}}, True),
+        ]
+        for info, send_think in cases:
+            for thinking in (False, True):
+                with self.subTest(info=info, thinking=thinking):
+                    payload = ollama_client.build_generate_payload(
+                        "model", "prompt", "", [], thinking, "", {}, model_info=info
+                    )
+                    if send_think:
+                        self.assertIs(payload["think"], thinking)
+                    else:
+                        self.assertNotIn("think", payload)
 
     def test_build_generate_payload_omits_empty_optional_fields(self):
         payload = ollama_client.build_generate_payload(

@@ -174,7 +174,13 @@ Examples:
 - If a custom delimiter such as `###PROMPT###` is supplied, the fallback uses that delimiter instead.
 - If the delimiter is empty, the entire original prompt is returned.
 
-### Thinking Stream Behavior
+### Thinking and Model Compatibility
+
+The `thinking` switch defaults to on. Changing the task preset or sampling mode preserves your choice.
+
+The node checks `/api/show` once per run, sharing the lookup with vision validation for images. It recognizes the `capabilities` list used by Ollama 0.10 and 0.11 and the `thinking.values` field on newer servers. It omits `think` for models that report no thinking support. Otherwise it sends your explicit `true` or `false`, since omitting the field can enable thinking by default.
+
+For text requests, the lookup uses a timeout of five seconds or your configured timeout, whichever is shorter. Missing or unavailable metadata leaves your choice in effect. If Ollama returns HTTP 400 with `does not support thinking`, the next attempt omits `think` within the existing retry limit.
 
 The node extracts content inside `<think>...</think>` blocks into the second output, `thinking_stream`. Closed and unclosed `<think>` sections are both handled.
 
@@ -185,7 +191,7 @@ The code currently cleans `<think>` tags out of `generated_text` before returnin
 The Ollama client enforces a response-length window before accepting generated content:
 
 - Minimum visible length after cleanup: 250 words and 1600 characters.
-- Maximum visible length after cleanup: 800 words and 6000 characters.
+- Maximum visible length after cleanup: 1200 words and 8000 characters.
 - Maximum attempts: 3.
 
 Outputs outside that range trigger retries. If all attempts fail or the request errors, the node falls back to the original prompt.
@@ -322,6 +328,7 @@ The test suite covers:
 - fallback delimiter extraction
 - semantic placeholder parsing and resolution
 - thinking-stream extraction
+- thinking settings across sampling modes, model capabilities, and retries
 - payload construction
 - model resolution
 - retry behavior for short and long outputs
